@@ -1,0 +1,40 @@
+{
+  "id": "legrand_control",
+  "name": "Legrand Control",
+  "version": "1.0.0",
+  "description": "Legrand Home+Control — lights, shutters, plugs, contactors",
+  "icon": "PlugZap",
+  "repo": "mchacher/sowel-plugin-legrand-control",
+  "author": "mchacher",
+  "sowelVersion": ">=0.10.0",
+  "settings": [
+    {
+      "key": "client_id",
+      "label": "Client ID",
+      "type": "text",
+      "required": true,
+      "placeholder": "From dev.netatmo.com"
+    },
+    {
+      "key": "client_secret",
+      "label": "Client Secret",
+      "type": "password",
+      "required": true
+    },
+    {
+      "key": "refresh_token",
+      "label": "Refresh Token",
+      "type": "password",
+      "required": true,
+      "placeholder": "From Netatmo Token Generator"
+    },
+    {
+      "key": "polling_interval",
+      "label": "Polling interval (seconds)",
+      "type": "number",
+      "required": false,
+      "defaultValue": "300",
+      "placeholder": "Min 60, default 300"
+    }
+  ]
+}
