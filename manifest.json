@@ -1,8 +1,9 @@
 {
   "id": "legrand_control",
+  "type": "integration",
   "name": "Legrand Control",
-  "version": "1.0.0",
-  "description": "Legrand Home+Control — lights, shutters, plugs, contactors",
+  "version": "1.1.0",
+  "description": "Legrand Home+Control \u2014 lights, shutters, plugs, contactors",
   "icon": "PlugZap",
   "repo": "mchacher/sowel-plugin-legrand-control",
   "author": "mchacher",
