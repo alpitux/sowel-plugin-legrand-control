@@ -1,6 +1,6 @@
 {
   "name": "sowel-plugin-legrand-control",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Sowel plugin: Legrand Home+Control (lights, shutters, plugs)",
   "type": "module",
   "main": "dist/index.js",

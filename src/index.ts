@@ -44,6 +44,7 @@ interface DiscoveredDevice {
   orders: {
     key: string;
     type: string;
+    category?: string;
     dispatchConfig?: Record<string, unknown>;
     min?: number;
     max?: number;
@@ -216,18 +217,18 @@ function mapModuleToDiscovered(mod: NetatmoModule, homeId: string): { device: Di
 
   if (SWITCHABLE_TYPES.has(mod.type)) {
     data.push({ key: "on", type: "boolean", category: "light_state" });
-    orders.push({ key: "on", type: "boolean" });
+    orders.push({ key: "on", type: "boolean", category: "light_toggle" });
     orderMetas.push({ key: "on", meta: meta("on") });
   } else if (DIMMER_TYPES.has(mod.type)) {
     data.push({ key: "on", type: "boolean", category: "light_state" });
     data.push({ key: "brightness", type: "number", category: "light_brightness", unit: "%" });
-    orders.push({ key: "on", type: "boolean" });
-    orders.push({ key: "brightness", type: "number", min: 0, max: 100, unit: "%" });
+    orders.push({ key: "on", type: "boolean", category: "light_toggle" });
+    orders.push({ key: "brightness", type: "number", category: "set_brightness", min: 0, max: 100, unit: "%" });
     orderMetas.push({ key: "on", meta: meta("on") });
     orderMetas.push({ key: "brightness", meta: meta("brightness") });
   } else if (SHUTTER_TYPES.has(mod.type)) {
     data.push({ key: "current_position", type: "number", category: "shutter_position", unit: "%" });
-    orders.push({ key: "target_position", type: "number", min: 0, max: 100, unit: "%" });
+    orders.push({ key: "target_position", type: "number", category: "set_shutter_position", min: 0, max: 100, unit: "%" });
     orderMetas.push({ key: "target_position", meta: meta("target_position") });
   } else if (GATEWAY_TYPES.has(mod.type)) {
     data.push({ key: "wifi_strength", type: "number", category: "generic" });

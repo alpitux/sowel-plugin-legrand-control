@@ -2,12 +2,12 @@
   "id": "legrand_control",
   "type": "integration",
   "name": "Legrand Control",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Legrand Home+Control — lights, shutters, plugs, contactors",
   "icon": "PlugZap",
   "repo": "mchacher/sowel-plugin-legrand-control",
   "author": "mchacher",
-  "sowelVersion": ">=1.2.9",
+  "sowelVersion": ">=1.2.12",
   "settings": [
     {
       "key": "client_id",
