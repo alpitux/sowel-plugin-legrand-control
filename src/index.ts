@@ -44,7 +44,7 @@ interface DiscoveredDevice {
   orders: {
     key: string;
     type: string;
-    dispatchConfig: Record<string, unknown>;
+    dispatchConfig?: Record<string, unknown>;
     min?: number;
     max?: number;
     enumValues?: string[];
@@ -90,12 +90,13 @@ interface IntegrationPlugin {
   readonly name: string;
   readonly description: string;
   readonly icon: string;
+  readonly apiVersion?: number;
   getStatus(): IntegrationStatus;
   isConfigured(): boolean;
   getSettingsSchema(): IntegrationSettingDef[];
   start(options?: { pollOffset?: number }): Promise<void>;
   stop(): Promise<void>;
-  executeOrder(device: Device, dispatchConfig: Record<string, unknown>, value: unknown): Promise<void>;
+  executeOrder(device: Device, orderKeyOrDispatchConfig: string | Record<string, unknown>, value: unknown): Promise<void>;
   refresh?(): Promise<void>;
   getPollingInfo?(): { lastPollAt: string; intervalMs: number } | null;
 }
@@ -195,10 +196,18 @@ function coerceValue(param: string, value: unknown): unknown {
 // Module → DiscoveredDevice mapping
 // ============================================================
 
-function mapModuleToDiscovered(mod: NetatmoModule, homeId: string): DiscoveredDevice {
+interface OrderMeta {
+  homeId: string;
+  moduleId: string;
+  param: string;
+  bridge?: string;
+}
+
+function mapModuleToDiscovered(mod: NetatmoModule, homeId: string): { device: DiscoveredDevice; orderMetas: { key: string; meta: OrderMeta }[] } {
   const data: DiscoveredDevice["data"] = [];
   const orders: DiscoveredDevice["orders"] = [];
-  const dc = (param: string) => ({
+  const orderMetas: { key: string; meta: OrderMeta }[] = [];
+  const meta = (param: string): OrderMeta => ({
     homeId,
     moduleId: mod.id,
     param,
@@ -207,28 +216,29 @@ function mapModuleToDiscovered(mod: NetatmoModule, homeId: string): DiscoveredDe
 
   if (SWITCHABLE_TYPES.has(mod.type)) {
     data.push({ key: "on", type: "boolean", category: "light_state" });
-    orders.push({ key: "on", type: "boolean", dispatchConfig: dc("on") });
+    orders.push({ key: "on", type: "boolean" });
+    orderMetas.push({ key: "on", meta: meta("on") });
   } else if (DIMMER_TYPES.has(mod.type)) {
     data.push({ key: "on", type: "boolean", category: "light_state" });
     data.push({ key: "brightness", type: "number", category: "light_brightness", unit: "%" });
-    orders.push({ key: "on", type: "boolean", dispatchConfig: dc("on") });
-    orders.push({ key: "brightness", type: "number", dispatchConfig: dc("brightness"), min: 0, max: 100, unit: "%" });
+    orders.push({ key: "on", type: "boolean" });
+    orders.push({ key: "brightness", type: "number", min: 0, max: 100, unit: "%" });
+    orderMetas.push({ key: "on", meta: meta("on") });
+    orderMetas.push({ key: "brightness", meta: meta("brightness") });
   } else if (SHUTTER_TYPES.has(mod.type)) {
     data.push({ key: "current_position", type: "number", category: "shutter_position", unit: "%" });
-    orders.push({ key: "target_position", type: "number", dispatchConfig: dc("target_position"), min: 0, max: 100, unit: "%" });
+    orders.push({ key: "target_position", type: "number", min: 0, max: 100, unit: "%" });
+    orderMetas.push({ key: "target_position", meta: meta("target_position") });
   } else if (GATEWAY_TYPES.has(mod.type)) {
     data.push({ key: "wifi_strength", type: "number", category: "generic" });
   } else if (mod.type === "NLE") {
-    // Ecometer — data only
     data.push({ key: "power", type: "number", category: "power", unit: "W" });
   }
 
+  const friendlyName = mod.name || mod.id;
   return {
-    friendlyName: mod.name || mod.id,
-    manufacturer: "Legrand",
-    model: mod.type,
-    data,
-    orders,
+    device: { friendlyName, manufacturer: "Legrand", model: mod.type, data, orders },
+    orderMetas,
   };
 }
 
@@ -396,6 +406,7 @@ class LegrandControlPlugin implements IntegrationPlugin {
   readonly name = "Legrand Control";
   readonly description = "Legrand Home+Control — lights, shutters, plugs, contactors";
   readonly icon = "PlugZap";
+  readonly apiVersion = 2;
 
   private logger: Logger;
   private eventBus: EventBus;
@@ -416,6 +427,8 @@ class LegrandControlPlugin implements IntegrationPlugin {
 
   // Module tracking
   private moduleNames = new Map<string, string>();
+  // Order metadata: "sourceDeviceId:orderKey" → cloud API IDs
+  private orderMetaMap = new Map<string, OrderMeta>();
 
   // Rapid poll state
   private rapidInterval: ReturnType<typeof setInterval> | null = null;
@@ -520,31 +533,27 @@ class LegrandControlPlugin implements IntegrationPlugin {
   }
 
   async executeOrder(
-    _device: Device,
-    dispatchConfig: Record<string, unknown>,
+    device: Device,
+    orderKey: string,
     value: unknown,
   ): Promise<void> {
     if (!this.bridge || this.status !== "connected") {
       throw new Error("Legrand Control not connected");
     }
 
-    const homeId = dispatchConfig.homeId as string;
-    const moduleId = dispatchConfig.moduleId as string;
-    const param = dispatchConfig.param as string;
-    const bridge = dispatchConfig.bridge as string | undefined;
-
-    if (!homeId || !moduleId || !param) {
-      throw new Error("Invalid dispatch config: missing homeId, moduleId, or param");
+    const meta = this.orderMetaMap.get(`${device.sourceDeviceId}:${orderKey}`);
+    if (!meta) {
+      throw new Error(`Order metadata not found for ${device.sourceDeviceId}:${orderKey}`);
     }
 
-    const apiValue = coerceValue(param, value);
-    const modulePayload: Record<string, unknown> = { id: moduleId, [param]: apiValue };
-    if (bridge) modulePayload.bridge = bridge;
+    const apiValue = coerceValue(meta.param, value);
+    const modulePayload: Record<string, unknown> = { id: meta.moduleId, [meta.param]: apiValue };
+    if (meta.bridge) modulePayload.bridge = meta.bridge;
 
-    await this.bridge.setState({ home: { id: homeId, modules: [modulePayload] } });
-    this.logger.info({ moduleId, param, value }, "Order executed");
+    await this.bridge.setState({ home: { id: meta.homeId, modules: [modulePayload] } });
+    this.logger.info({ moduleId: meta.moduleId, param: meta.param, value }, "Order executed");
 
-    this.scheduleOnDemandPoll({ moduleId, param, value: apiValue });
+    this.scheduleOnDemandPoll({ moduleId: meta.moduleId, param: meta.param, value: apiValue });
   }
 
   async refresh(): Promise<void> {
@@ -616,12 +625,15 @@ class LegrandControlPlugin implements IntegrationPlugin {
     for (const mod of modules) {
       if (!isControlModule(mod.type)) continue;
 
-      const discovered = mapModuleToDiscovered(mod, this.homeId);
+      const { device: discovered, orderMetas } = mapModuleToDiscovered(mod, this.homeId);
       this.deviceManager.upsertFromDiscovery(INTEGRATION_ID, INTEGRATION_ID, discovered);
       supported++;
 
       const name = mod.name || mod.id;
       this.moduleNames.set(mod.id, name);
+      for (const { key, meta } of orderMetas) {
+        this.orderMetaMap.set(`${discovered.friendlyName}:${key}`, meta);
+      }
       activeIds.add(name);
     }
 
