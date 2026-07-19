@@ -200,6 +200,7 @@ function coerceValue(param: string, value: unknown): unknown {
 interface OrderMeta {
   homeId: string;
   moduleId: string;
+  moduleType: string;
   param: string;
   bridge?: string;
 }
@@ -211,6 +212,7 @@ function mapModuleToDiscovered(mod: NetatmoModule, homeId: string): { device: Di
   const meta = (param: string): OrderMeta => ({
     homeId,
     moduleId: mod.id,
+    moduleType: mod.type,
     param,
     ...(mod.bridge ? { bridge: mod.bridge } : {}),
   });
@@ -230,6 +232,18 @@ function mapModuleToDiscovered(mod: NetatmoModule, homeId: string): { device: Di
     data.push({ key: "current_position", type: "number", category: "shutter_position", unit: "%" });
     orders.push({ key: "target_position", type: "number", category: "set_shutter_position", min: 0, max: 100, unit: "%" });
     orderMetas.push({ key: "target_position", meta: meta("target_position") });
+    // Open/Close(/Stop) buttons — a synthetic order translated to
+    // target_position in executeOrder(). Bubendorff/NBR shutters (via
+    // iDiamant) only accept target_position 0/100, and confirmed live against
+    // real hardware, mid-travel stop is not exposed through Home+Control for
+    // them either (sending target_position=current just pauses briefly, then
+    // the motor continues to its original target) — so Stop is omitted for
+    // that module type. Other shutter types (NLV/NLLV/NLIV) keep it.
+    orders.push({
+      key: "state", type: "text", category: "shutter_move",
+      enumValues: mod.type === "NBR" ? ["OPEN", "CLOSE"] : ["OPEN", "CLOSE", "STOP"],
+    });
+    orderMetas.push({ key: "state", meta: meta("state") });
   } else if (GATEWAY_TYPES.has(mod.type)) {
     data.push({ key: "wifi_strength", type: "number", category: "generic" });
   } else if (mod.type === "NLE") {
@@ -445,6 +459,11 @@ class LegrandControlPlugin implements IntegrationPlugin {
   private moduleNames = new Map<string, string>();
   // Order metadata: "sourceDeviceId:orderKey" → cloud API IDs
   private orderMetaMap = new Map<string, OrderMeta>();
+  // Last known current_position per moduleId — used to implement the
+  // synthetic shutter_move "STOP" command (send target_position = current)
+  // for shutter types that genuinely support an arbitrary position (not
+  // Bubendorff/NBR, see mapModuleToDiscovered).
+  private lastPositions = new Map<string, number>();
 
   // Rapid poll state
   private rapidInterval: ReturnType<typeof setInterval> | null = null;
@@ -562,14 +581,42 @@ class LegrandControlPlugin implements IntegrationPlugin {
       throw new Error(`Order metadata not found for ${device.sourceDeviceId}:${orderKey}`);
     }
 
-    const apiValue = coerceValue(meta.param, value);
-    const modulePayload: Record<string, unknown> = { id: meta.moduleId, [meta.param]: apiValue };
+    // The shutter "state" order (OPEN/CLOSE/STOP) is synthetic — Netatmo has
+    // no such command, only target_position. Translate it before sending.
+    let param = meta.param;
+    let apiValue: unknown;
+    if (meta.param === "state") {
+      const command = String(value).toUpperCase();
+      if (command === "OPEN") apiValue = 100;
+      else if (command === "CLOSE") apiValue = 0;
+      else if (command === "STOP") {
+        // Confirmed against real Bubendorff/NBR hardware (via iDiamant):
+        // sending target_position = current position does NOT stop the motor
+        // — it briefly hesitates then continues to its original target. The
+        // "state" order's enumValues omit STOP for NBR (see
+        // mapModuleToDiscovered) so the UI never offers this button for it;
+        // this guard only matters for a direct/manual order call.
+        if (meta.moduleType === "NBR") {
+          throw new Error("Stop is not supported for this shutter (Bubendorff/iDiamant does not expose mid-travel stop via Home+Control)");
+        }
+        const known = this.lastPositions.get(meta.moduleId);
+        if (known === undefined) throw new Error("Cannot stop: current position unknown");
+        apiValue = known;
+      } else {
+        throw new Error(`Unsupported shutter command: ${command}`);
+      }
+      param = "target_position";
+    } else {
+      apiValue = coerceValue(meta.param, value);
+    }
+
+    const modulePayload: Record<string, unknown> = { id: meta.moduleId, [param]: apiValue };
     if (meta.bridge) modulePayload.bridge = meta.bridge;
 
     await this.bridge.setState({ home: { id: meta.homeId, modules: [modulePayload] } });
-    this.logger.info({ moduleId: meta.moduleId, param: meta.param, value }, "Order executed");
+    this.logger.info({ moduleId: meta.moduleId, param, value }, "Order executed");
 
-    this.scheduleOnDemandPoll({ moduleId: meta.moduleId, param: meta.param, value: apiValue });
+    this.scheduleOnDemandPoll({ moduleId: meta.moduleId, param, value: apiValue });
   }
 
   async refresh(): Promise<void> {
@@ -669,6 +716,9 @@ class LegrandControlPlugin implements IntegrationPlugin {
 
       const payload = extractStatusPayload(mod);
       this.deviceManager.updateDeviceData(INTEGRATION_ID, friendlyName, payload);
+      if (typeof payload.current_position === "number") {
+        this.lastPositions.set(mod.id, payload.current_position);
+      }
       updated++;
 
       if (expected && mod.id === expected.moduleId && payload[expected.param] === expected.value) {
