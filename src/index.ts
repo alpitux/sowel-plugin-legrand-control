@@ -158,8 +158,8 @@ const RAPID_POLL_DURATION_MS = 10_000;
 // Module type sets
 const SWITCHABLE_TYPES = new Set(["NLPT", "NLPO", "NLL", "NLIS", "NLP", "NLPM", "NLPD", "NLC"]);
 const DIMMER_TYPES = new Set(["NLF", "NLFE", "NLFN"]);
-const SHUTTER_TYPES = new Set(["NLV", "NLLV", "NLIV"]);
-const GATEWAY_TYPES = new Set(["NLG", "NLGS"]);
+const SHUTTER_TYPES = new Set(["NLV", "NLLV", "NLIV", "NBR"]);
+const GATEWAY_TYPES = new Set(["NLG", "NLGS", "NBG"]);
 const METER_TYPES = new Set(["NLPC", "NLE"]);
 
 // All models this plugin handles (everything except NLPC energy meters)
@@ -306,9 +306,24 @@ class NetatmoBridge {
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.accessToken}` },
       body: JSON.stringify(request),
     });
+    const text = await res.text();
     if (!res.ok) {
-      const text = await res.text();
       throw new Error(`setstate failed (${res.status}): ${text}`);
+    }
+
+    // Netatmo can return HTTP 200 while rejecting individual module commands
+    // (e.g. an unsupported intermediate target_position on some Bubendorff/NBR
+    // shutters — only 0/100 are accepted). A plain res.ok check misses this.
+    let parsed: { body?: { errors?: { code: number; command: string; id: string }[] } } = {};
+    try {
+      parsed = JSON.parse(text) as typeof parsed;
+    } catch {
+      // Non-JSON success body — nothing to check further.
+    }
+    const errors = parsed.body?.errors;
+    if (errors && errors.length > 0) {
+      const summary = errors.map((e) => `${e.command} on ${e.id} (code ${e.code})`).join(", ");
+      throw new Error(`setstate rejected: ${summary}`);
     }
   }
 
